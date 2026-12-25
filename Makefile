@@ -11,12 +11,26 @@
 
 ТРАНСПИЛЯТОР = ../ТранспиляторКонда/Собранное/ТранспиляторКонда
 ФРОНТЕНД = ../ТранспиляторКонда/сборка/вывод/сборка.elf
+СТДЛИБ_КАТ = ../ТранспиляторКонда/stdlib
 ИСТОЧНИК = основа.конда
 МАНИФЕСТ = Konda.toml
+
+# TARGET_ARCH: пусто → хостовая сборка (Linux, через фронтенд konda build);
+# задано (напр. TARGET_ARCH=x86_64-unknown-freebsd) → кросс-сборка:
+# сначала собирается кросс-libkonda_std.so в stdlib/вывод/<триплет>/, затем
+# сам init.elf с KONDA_STDLIB на этот каталог.
+TARGET_ARCH ?=
+
+ifeq ($(TARGET_ARCH),)
 TARGET = Собранное/init
+else
+TARGET = Собранное/init-$(TARGET_ARCH)
+CROSS_STDLIB_DIR = $(abspath $(СТДЛИБ_КАТ)/вывод/$(TARGET_ARCH))
+endif
 
 all: $(TARGET)
 
+ifeq ($(TARGET_ARCH),)
 # konda build читает Konda.toml (имя=init → вывод/init.elf), сам находит источник
 # авто-сканом. Флаги сборки (аллокатор/стдлиб) заданы В МАНИФЕСТЕ — он и Makefile
 # в зависимостях: правка любого ОБЯЗАНА пересобрать .elf (иначе make оставил бы
@@ -27,9 +41,30 @@ $(TARGET): $(ИСТОЧНИК) $(МАНИФЕСТ) Makefile
 	mkdir -p Собранное
 	KONDA_TRANSPILER="$(abspath $(ТРАНСПИЛЯТОР))" $(ФРОНТЕНД) $(МАНИФЕСТ) --пересобрать
 	cp вывод/init.elf $(TARGET)
+else
+STDLIB_SRCS = $(СТДЛИБ_КАТ)/версия.конда $(СТДЛИБ_КАТ)/файл.конда $(СТДЛИБ_КАТ)/поток.конда \
+              $(СТДЛИБ_КАТ)/путь.конда $(СТДЛИБ_КАТ)/срезы.конда $(СТДЛИБ_КАТ)/строки.конда \
+              $(СТДЛИБ_КАТ)/хеш.конда
+
+$(CROSS_STDLIB_DIR)/libkonda_std.so: $(STDLIB_SRCS) $(СТДЛИБ_КАТ)/конда_ио.h
+	mkdir -p "$(CROSS_STDLIB_DIR)"
+	"$(abspath $(ТРАНСПИЛЯТОР))" --библиотека --без-стандартной-библиотеки \
+		--релиз --без-символов \
+		--целевая-архитектура=$(TARGET_ARCH) --march=в1 \
+		--имя=libkonda_std --вывод="$(CROSS_STDLIB_DIR)" \
+		$(STDLIB_SRCS)
+
+$(TARGET): $(ИСТОЧНИК) $(МАНИФЕСТ) Makefile $(CROSS_STDLIB_DIR)/libkonda_std.so
+	mkdir -p Собранное "вывод/$(TARGET_ARCH)"
+	KONDA_STDLIB="$(CROSS_STDLIB_DIR)" "$(abspath $(ТРАНСПИЛЯТОР))" \
+		--релиз --без-символов \
+		--целевая-архитектура=$(TARGET_ARCH) --аллокатор=libc --march=в1 \
+		--имя=init --вывод="вывод/$(TARGET_ARCH)" $(ИСТОЧНИК)
+	cp "вывод/$(TARGET_ARCH)/init.elf" "$(TARGET)"
+endif
 
 clean:
-	rm -f $(TARGET)
+	rm -f Собранное/init Собранное/init-*
 	rm -rf вывод
 
 install: $(TARGET)
